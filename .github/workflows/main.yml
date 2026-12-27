@@ -1,4 +1,3 @@
-
 name: Automatic Root ZIP Extraction
 
 on:
@@ -23,32 +22,45 @@ jobs:
         with:
           ref: main
 
-      - name: Extract and delete ZIP archives
+      - name: Extract ZIP archives into repository root
         run: |
           python3 <<'PY'
+          import shutil
           import zipfile
-          from pathlib import Path
+          from pathlib import Path, PurePosixPath
 
           root = Path.cwd().resolve()
           archives = list(root.glob("*.zip"))
 
           if not archives:
               print("No root ZIP archives found.")
-              exit(0)
+              raise SystemExit(0)
 
           for archive in archives:
               print(f"Extracting: {archive.name}")
 
               with zipfile.ZipFile(archive, "r") as z:
                   for member in z.infolist():
-                      target = (root / member.filename).resolve()
+                      parts = PurePosixPath(member.filename.replace("\\", "/")).parts
 
-                      if not target.is_relative_to(root):
-                          raise ValueError(
-                              f"Unsafe ZIP path: {member.filename}"
-                          )
+                      # Flatten packages that contain a single AGENT_MASTER/ wrapper.
+                      if parts and parts[0].casefold() == "agent_master":
+                          parts = parts[1:]
 
-                      z.extract(member, root)
+                      if not parts:
+                          continue
+
+                      target = (root / Path(*parts)).resolve()
+                      if target != root and root not in target.parents:
+                          raise ValueError(f"Unsafe ZIP path: {member.filename}")
+
+                      if member.is_dir():
+                          target.mkdir(parents=True, exist_ok=True)
+                          continue
+
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      with z.open(member, "r") as source, target.open("wb") as destination:
+                          shutil.copyfileobj(source, destination)
 
               archive.unlink()
               print(f"Extracted and deleted: {archive.name}")
@@ -64,7 +76,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "No changes to commit."
           else
-            git commit -m "Automatic ZIP extraction and cleanup"
+            git commit -m "Automatic root ZIP extraction and cleanup"
             git push origin main
           fi
-          
